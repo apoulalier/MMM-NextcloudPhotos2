@@ -191,6 +191,14 @@ Module.register("MMM-NextcloudPhotos2", {
       let albumTitle = document.createElement("div");
       albumTitle.classList.add("albumTitle");
       albumTitle.innerHTML = '<i class="fas fa-folder"></i>&nbsp;' + photo.folderName;
+      // "database" source: the photo name (editable in the back-office) is shown instead of the album.
+      // textContent, not innerHTML: the name is typed by users.
+      let nameTitle = document.createElement("div");
+      nameTitle.classList.add("albumTitle"); // same style as the album title
+      let nameIcon = document.createElement("i");
+      nameIcon.className = "fas fa-image";
+      nameTitle.appendChild(nameIcon);
+      nameTitle.appendChild(document.createTextNode(" " + (photo.title || "")));
       let photoTime = document.createElement("div");
       photoTime.classList.add("photoTime");
       photoTime.innerHTML = self.config.timeFormat === "relative" ? moment(photo.dateTaken).fromNow() : moment(photo.dateTaken).format(self.config.timeFormat);
@@ -200,7 +208,8 @@ Module.register("MMM-NextcloudPhotos2", {
       fileLocation.classList.add("fileLocation");
       fileLocation.innerHTML = '<i class="fas fa-map"></i>&nbsp;' + photo.location;
 
-      if (photo.folderName) infoText.appendChild(albumTitle); // no album title for the "database" source
+      if (photo.title) infoText.appendChild(nameTitle);
+      else if (photo.folderName) infoText.appendChild(albumTitle);
       if(photo.dateTaken) infoText.appendChild(photoTime);
       if(photo.location) infoText.appendChild(fileLocation);
       info.appendChild(infoText);

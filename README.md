@@ -145,7 +145,7 @@ Only **one** instance of the module can run per MagicMirror (all instances share
 
 ### Database source
 
-The device logs in to the back-office server with its id and token, then downloads its photos (resized with `sharp`, EXIF date and place kept, same display as Nextcloud). Photos added or deleted in the back-office appear or disappear at the next sync (`syncInterval`).
+The device logs in to the back-office server with its id and token, then downloads its photos (resized with `sharp`, EXIF date and place kept, same display as Nextcloud). Photos added or deleted in the back-office appear or disappear at the next sync (`syncInterval`). The **name** of each photo (editable in the back-office) is displayed on the photo, in place of the album title; a renamed photo is updated at the next sync too.
 
 The credentials are the ones already used by `getconfigmm.sh`, read from **environment variables** of the MagicMirror process:
 

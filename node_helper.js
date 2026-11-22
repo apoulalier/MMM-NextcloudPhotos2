@@ -544,7 +544,8 @@ _fromExifDate: function(exifStr) {
       name: localName,
       path: localPath,
       url: `/modules/MMM-NextcloudPhotos2/cache/${encodeURIComponent(localName)}`,
-      folderName: null, // pas de dossier : le module n'affiche pas de titre d'album
+      folderName: null, // pas de dossier : pas de titre d'album
+      title: photo.name || null, // nom de la photo, modifiable dans le back-office : affiché à la place de l'album
       dateTaken: meta.dateTaken,
       location: meta.location,
     };
