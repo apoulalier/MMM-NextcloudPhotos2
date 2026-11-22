@@ -130,10 +130,55 @@ pm2 restart magicmirror
 
 ---
 
+## Photo source
+
+The module has two photo sources, chosen with the `source` option:
+
+| `source` | Photos come from |
+|----------|------------------|
+| `"database"` (**default**) | The photos added in the back-office for this device (Config page of the device → *Photos*) |
+| `"nextcloud"` | A Nextcloud folder (OAuth2 + WebDAV: everything described above) |
+
+> **Upgrading from a Nextcloud-only version:** the default source is now `"database"`. To keep the Nextcloud behaviour, add `source: "nextcloud"` to the module config.
+
+Only **one** instance of the module can run per MagicMirror (all instances share the same helper, cache and photo list), so choose one source.
+
+### Database source
+
+The device logs in to the back-office server with its id and token, then downloads its photos (resized with `sharp`, EXIF date and place kept, same display as Nextcloud). Photos added or deleted in the back-office appear or disappear at the next sync (`syncInterval`).
+
+The credentials are the ones already used by `getconfigmm.sh`, read from **environment variables** of the MagicMirror process:
+
+| Variable | Description |
+|----------|-------------|
+| `PI_ID` | Device id (or the `deviceId` option) |
+| `PI_TOKEN` | Device token (**only** from the environment: module options are served to the browser by MagicMirror) |
+| `API_URL` | Server address, e.g. `https://example.com` (or the `apiUrl` option) |
+
+```javascript
+{
+  module: "MMM-NextcloudPhotos2",
+  position: "top_center",
+  config: {
+    // source: "database" is the default
+    apiUrl: "https://example.com",
+    updateInterval: 30 * 1000,
+  }
+}
+```
+
+If the server certificate is not valid yet, `insecureTls: true` accepts it (like `curl -k`); remove it once the certificate is valid.
+
+---
+
 ## Configuration
 
 | Option | Default | Description |
 |--------|---------|-------------|
+| `source` | `"database"` | `"database"` (back-office photos) or `"nextcloud"` |
+| `apiUrl` | `""` | Database source: server address (or `API_URL` environment variable) |
+| `deviceId` | `""` | Database source: device id (or `PI_ID` environment variable) |
+| `insecureTls` | `false` | Database source: accept an invalid server certificate |
 | `nextcloudUrl` | `""` | Nextcloud server URL |
 | `username` | `""` | Nextcloud username |
 | `folder` | `"mirror"` | Folder name in Nextcloud |

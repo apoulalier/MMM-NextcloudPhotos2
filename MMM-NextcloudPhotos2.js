@@ -1,6 +1,17 @@
 Module.register("MMM-NextcloudPhotos2", {
   defaults: {
-    // Nextcloud settings
+    // Photo source:
+    //   "database"  (default) photos added in the back-office, read with the device id/token
+    //   "nextcloud" photos read from a Nextcloud folder (OAuth2 + WebDAV, see the Nextcloud settings below)
+    source: "database",
+
+    // Database source settings. The device token is NOT an option: it is read from the PI_TOKEN
+    // environment variable (module options are served to the browser by MagicMirror).
+    apiUrl: "",                       // Server address (or API_URL environment variable)
+    deviceId: "",                     // Device id (or PI_ID environment variable)
+    insecureTls: false,               // true: accept a server certificate that is not valid (like "curl -k")
+
+    // Nextcloud settings (source: "nextcloud")
     nextcloudUrl: "",
     username: "",
     folder: "mirror",
@@ -31,6 +42,7 @@ Module.register("MMM-NextcloudPhotos2", {
   activeLayer: 0,
   rotationTimer: null,
   errorMessage: null,
+  noPhotos: false,
   layers: [],
 
   start: function () {
@@ -64,7 +76,7 @@ Module.register("MMM-NextcloudPhotos2", {
     if (this.photos.length === 0) {
       var loadingDiv = document.createElement("div");
       loadingDiv.className = "mmm-ncp-loading";
-      loadingDiv.textContent = "Loading...";
+      loadingDiv.textContent = this.noPhotos ? "No photos" : "Loading...";
       wrapper.appendChild(loadingDiv);
       return wrapper;
     }
@@ -90,6 +102,16 @@ Module.register("MMM-NextcloudPhotos2", {
       Log.info("[MMM-NextcloudPhotos2] " + payload.length + " photos update.");
       this.errorMessage = null;
       this.photos = payload;
+
+      // No photo (none added yet, or all deleted): stop the slideshow and say so, instead of "Loading..." forever
+      if (this.photos.length === 0) {
+        if (this.rotationTimer) { clearInterval(this.rotationTimer); this.rotationTimer = null; }
+        this.currentIndex = -1;
+        this.noPhotos = true;
+        this.updateDom(0);
+        return;
+      }
+      this.noPhotos = false;
 
       if (this.photos.length > 0 && this.currentIndex === -1) {
         this.updateDom(0);
@@ -178,7 +200,7 @@ Module.register("MMM-NextcloudPhotos2", {
       fileLocation.classList.add("fileLocation");
       fileLocation.innerHTML = '<i class="fas fa-map"></i>&nbsp;' + photo.location;
 
-      infoText.appendChild(albumTitle);
+      if (photo.folderName) infoText.appendChild(albumTitle); // no album title for the "database" source
       if(photo.dateTaken) infoText.appendChild(photoTime);
       if(photo.location) infoText.appendChild(fileLocation);
       info.appendChild(infoText);

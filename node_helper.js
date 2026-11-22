@@ -4,6 +4,7 @@ const fs = require("fs");
 const path = require("path");
 const xml2js = require("xml2js");
 const piexif = require("piexifjs");
+const https = require("https");
 
 let sharp;
 try {
@@ -19,6 +20,7 @@ try {
 
 const AXIOS_TIMEOUT = 60000;
 const MAX_RETRY_COUNT = 1;
+const MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024; // source "database" : taille maximale d'une photo téléchargée
 
 module.exports = NodeHelper.create({
   config: null,
@@ -44,7 +46,10 @@ module.exports = NodeHelper.create({
         fs.mkdirSync(this.cacheDir, { recursive: true });
       }
 
-      this.loadTokens();
+      // Source "nextcloud" : fonctionnement historique (OAuth2 + WebDAV, tokens.json).
+      // Source "database" (par défaut) : photos ajoutées dans le back-office, lues avec l'identifiant
+      // et le jeton du dispositif (voir plus bas).
+      if (this.usesNextcloud()) this.loadTokens();
       this.startSync();
     }
   },
@@ -294,7 +299,10 @@ module.exports = NodeHelper.create({
       exifObj["GPS"][piexif.GPSIFD.GPSLongitude] = this._convertDecimalToDms(exifData.longitude);
       exifObj["GPS"][piexif.GPSIFD.GPSLatitudeRef] = exifData.latitude >= 0 ? "N" : "S";
       exifObj["GPS"][piexif.GPSIFD.GPSLongitudeRef] = exifData.longitude >= 0 ? "E" : "W";
-      exifObj["0th"][piexif.ImageIFD.ImageDescription] = await this.geocodeCoordinates(exifData.latitude, exifData.longitude);
+      // Si le géocodage échoue (hors ligne, limite de Nominatim), on garde quand même la date et les coordonnées :
+      // piexif.dump échoue sur une valeur nulle et l'image perdait alors tous ses EXIF.
+      const place = await this.geocodeCoordinates(exifData.latitude, exifData.longitude);
+      if (place) exifObj["0th"][piexif.ImageIFD.ImageDescription] = place;
     }
 
     try {
@@ -432,16 +440,199 @@ _fromExifDate: function(exifStr) {
       exifData,
     };
   },
+  // ─── Source "database" : photos ajoutées dans le back-office ──
+  // Le dispositif s'authentifie auprès du serveur (POST /auth) avec son identifiant et son jeton, puis lit
+  // GET /api/photos/:id (liste) et GET /api/photos/:id/:photoId/file (image). Même traitement que pour
+  // Nextcloud ensuite : redimensionnement (sharp), EXIF conservés, cache local.
+  // Le jeton (PI_TOKEN) n'est lu que dans l'environnement : MagicMirror sert la config des modules au
+  // navigateur, un secret n'a pas sa place dans la config du module.
+
+  usesNextcloud: function () {
+    return !!this.config && this.config.source === "nextcloud";
+  },
+
+  databaseSettings: function () {
+    if (this.config.source && this.config.source !== "database") {
+      throw new Error(`source "${this.config.source}" inconnue (attendu : "database" ou "nextcloud")`);
+    }
+    const apiUrl = String(this.config.apiUrl || process.env.API_URL || "").trim().replace(/\/+$/, "");
+    const deviceId = String(this.config.deviceId || process.env.PI_ID || "").trim();
+    const deviceToken = process.env.PI_TOKEN || "";
+    if (!/^https?:\/\/[^/\s]+/i.test(apiUrl)) throw new Error("adresse du serveur absente (option apiUrl ou variable d'environnement API_URL)");
+    if (!/^\d+$/.test(deviceId)) throw new Error("identifiant du dispositif absent (option deviceId ou variable d'environnement PI_ID)");
+    if (!deviceToken) throw new Error("jeton du dispositif absent (variable d'environnement PI_TOKEN)");
+    return { apiUrl, deviceId, deviceToken };
+  },
+
+  databaseAxiosOptions: function (extra = {}) {
+    const options = { timeout: AXIOS_TIMEOUT, maxRedirects: 0, ...extra };
+    // insecureTls : serveur sans certificat valide (équivalent du "curl -k" de getconfigmm.sh)
+    if (this.config.insecureTls) options.httpsAgent = new https.Agent({ rejectUnauthorized: false });
+    return options;
+  },
+
+  loginDatabase: async function () {
+    const { apiUrl, deviceId, deviceToken } = this.databaseSettings();
+    const response = await axios.post(`${apiUrl}/auth`, { username: deviceId, password: deviceToken }, this.databaseAxiosOptions());
+    const jwt = response.data && response.data.token;
+    if (!jwt) throw new Error("réponse d'authentification sans jeton");
+    // Le jeton de dispositif est court (15 min) : on lit son expiration pour le renouveler avant
+    let expiresAt = Date.now() + 10 * 60 * 1000;
+    try {
+      const exp = JSON.parse(Buffer.from(jwt.split(".")[1], "base64url").toString("utf8")).exp;
+      if (exp) expiresAt = exp * 1000;
+    } catch (e) { /* durée par défaut */ }
+    this.dbToken = { jwt, expiresAt };
+    console.log("[MMM-NextcloudPhotos2] Connecté au serveur.");
+  },
+
+  getDatabaseToken: async function (force) {
+    if (force || !this.dbToken || Date.now() > this.dbToken.expiresAt - 60000) await this.loginDatabase();
+    return this.dbToken.jwt;
+  },
+
+  databaseGet: async function (urlPath, extra = {}) {
+    const { apiUrl } = this.databaseSettings();
+    const jwt = await this.getDatabaseToken(false);
+    return axios.get(`${apiUrl}${urlPath}`, this.databaseAxiosOptions({ headers: { Authorization: `Bearer ${jwt}` }, ...extra }));
+  },
+
+  // Nom du fichier en cache : l'identifiant de photo ne change jamais de contenu ni n'est réutilisé
+  databaseCacheName: function (photo) {
+    const ext = sharp ? "jpg" : ({ "image/png": "png", "image/webp": "webp" }[photo.mime] || "jpg");
+    return `db-${photo.id}.${ext}`;
+  },
+
+  // Télécharge (si absente du cache), redimensionne et décrit une photo
+  cacheDatabasePhoto: async function (photo, deviceId) {
+    if (!Number.isInteger(photo.id) || photo.id < 1) throw new Error(`identifiant de photo invalide : ${photo.id}`);
+    const localName = this.databaseCacheName(photo);
+    const localPath = path.join(this.cacheDir, localName);
+
+    if (!fs.existsSync(localPath)) {
+      const response = await this.databaseGet(`/api/photos/${deviceId}/${photo.id}/file`, {
+        responseType: "arraybuffer",
+        maxContentLength: MAX_DOWNLOAD_BYTES,
+      });
+      let imageBuffer = Buffer.from(response.data);
+
+      if (sharp) {
+        const exifData = await this.extractExifData(imageBuffer); // EXIF de l'original : sharp ne les conserve pas
+        const image = sharp(imageBuffer, { limitInputPixels: 80000000 });
+        let processed = await image
+          .rotate()
+          .resize(this.config.maxWidth || 1920, this.config.maxHeight || 1080, { fit: "inside", withoutEnlargement: true })
+          .jpeg({ quality: this.config.imageQuality || 80, progressive: true })
+          .toBuffer();
+        image.destroy();
+        imageBuffer = await this.insertExifData(processed, exifData);
+      }
+      // Écriture atomique : un arrêt en cours d'écriture ne laisse pas un fichier tronqué pris pour valide
+      fs.writeFileSync(localPath + ".part", imageBuffer);
+      fs.renameSync(localPath + ".part", localPath);
+      if (this.dbMeta) this.dbMeta.delete(localName);
+    }
+
+    // Métadonnées (date de prise de vue, lieu) : lues une seule fois par fichier
+    if (!this.dbMeta) this.dbMeta = new Map();
+    let meta = this.dbMeta.get(localName);
+    if (!meta) {
+      meta = await this.extractExifData(fs.readFileSync(localPath));
+      this.dbMeta.set(localName, meta);
+    }
+    return {
+      name: localName,
+      path: localPath,
+      url: `/modules/MMM-NextcloudPhotos2/cache/${encodeURIComponent(localName)}`,
+      folderName: null, // pas de dossier : le module n'affiche pas de titre d'album
+      dateTaken: meta.dateTaken,
+      location: meta.location,
+    };
+  },
+
+  // Supprime du cache les fichiers qui ne sont plus à afficher (fichiers ordinaires seulement)
+  cleanCache: function (keepNames) {
+    for (const file of fs.readdirSync(this.cacheDir)) {
+      if (keepNames.has(file)) continue;
+      const filePath = path.join(this.cacheDir, file);
+      const stat = fs.lstatSync(filePath);
+      if (stat.isFile()) {
+        fs.unlinkSync(filePath);
+        if (this.dbMeta) this.dbMeta.delete(file);
+        console.log(`[MMM-NextcloudPhotos2] Erase from cache: ${file}`);
+      }
+    }
+  },
+
+  doDatabaseSync: async function (isRetry) {
+    let settings;
+    try {
+      settings = this.databaseSettings();
+    } catch (err) {
+      console.error(`[MMM-NextcloudPhotos2] Configuration incomplète : ${err.message}`);
+      this.sendSocketNotification("AUTH_ERROR", `Configuration incomplète : ${err.message}`);
+      return;
+    }
+
+    try {
+      if (!isRetry) {
+        console.log("[MMM-NextcloudPhotos2] Synchro (base de données) beginning...");
+        this.retryCount = 0;
+      }
+
+      const response = await this.databaseGet(`/api/photos/${settings.deviceId}`);
+      const remote = Array.isArray(response.data && response.data.photos) ? response.data.photos : [];
+
+      const photos = [];
+      for (const photo of remote) {
+        try {
+          photos.push(await this.cacheDatabasePhoto(photo, settings.deviceId));
+        } catch (dlErr) {
+          console.error(`[MMM-NextcloudPhotos2] Error (photo ${photo && photo.id}):`, dlErr.message);
+        }
+      }
+      // Si le serveur a des photos mais qu'aucune n'a pu être récupérée (panne passagère) : on garde l'affichage actuel
+      if (remote.length > 0 && photos.length === 0) throw new Error("aucune photo n'a pu être récupérée");
+
+      // Nettoyage sur la liste du serveur (pas sur les seules réussites) : un échec ponctuel ne vide pas le cache
+      this.cleanCache(new Set(remote.map((p) => this.databaseCacheName(p))));
+
+      this.photoList = photos;
+      this.sendSocketNotification("PHOTOS_UPDATED", this.photoList);
+      console.log(`[MMM-NextcloudPhotos2] Update ending. ${photos.length} pictures available.`);
+    } catch (err) {
+      const status = err.response && err.response.status;
+      console.error("[MMM-NextcloudPhotos2] Synchro error:", status ? `HTTP ${status}` : err.message);
+
+      if (status === 401 && this.retryCount < MAX_RETRY_COUNT) {
+        this.retryCount++;
+        try {
+          await this.getDatabaseToken(true);
+          await this.doDatabaseSync(true);
+        } catch (loginErr) {
+          this.sendSocketNotification("AUTH_ERROR", "Connexion refusée par le serveur : vérifie PI_ID et PI_TOKEN.");
+        }
+      } else if (status === 401 || status === 403) {
+        this.sendSocketNotification("AUTH_ERROR", "Accès refusé par le serveur : vérifie PI_ID et PI_TOKEN.");
+      }
+    }
+  },
+
   // ─── Sync Logic ───────────────────────────────────────────────
 
   startSync: function () {
-    this.doSync();
+    this.runSync();
 
     const interval = this.config.syncInterval || 10 * 60 * 1000;
     if (this.syncTimer) clearInterval(this.syncTimer);
     this.syncTimer = setInterval(() => {
-      this.doSync();
+      this.runSync();
     }, interval);
+  },
+
+  // Une synchro selon la source choisie
+  runSync: function () {
+    return this.usesNextcloud() ? this.doSync() : this.doDatabaseSync();
   },
 
   doSync: async function (isRetry) {
