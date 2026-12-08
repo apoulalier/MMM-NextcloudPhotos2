@@ -6,9 +6,10 @@ Module.register("MMM-NextcloudPhotos2", {
     source: "database",
 
     // Database source settings. The device token is NOT an option: it is read from the PI_TOKEN
-    // environment variable (module options are served to the browser by MagicMirror).
+    // environment variable or the device.token file (module options are served to the browser by MagicMirror).
     apiUrl: "",                       // Server address (or API_URL environment variable)
     deviceId: "",                     // Device id (or PI_ID environment variable)
+    deviceTokenFile: "",              // Device token file (default: config/device.token, written by getconfigmm.sh)
     insecureTls: false,               // true: accept a server certificate that is not valid (like "curl -k")
 
     // Nextcloud settings (source: "nextcloud")

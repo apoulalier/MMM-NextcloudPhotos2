@@ -451,16 +451,31 @@ _fromExifDate: function(exifStr) {
     return !!this.config && this.config.source === "nextcloud";
   },
 
+  // Jeton du dispositif : variable d'environnement PI_TOKEN, sinon fichier device.token (écrit par getconfigmm.sh
+  // dans le dossier config de MagicMirror, lisible par son seul propriétaire). L'environnement de getconfigmm.sh
+  // n'est pas forcément celui du service MagicMirror, d'où ce second chemin. Option deviceTokenFile : autre chemin.
+  readDeviceToken: function () {
+    if (process.env.PI_TOKEN) return process.env.PI_TOKEN;
+    const file = this.config.deviceTokenFile
+      ? path.resolve(String(this.config.deviceTokenFile))
+      : path.join(__dirname, "..", "..", "config", "device.token");
+    try {
+      return fs.readFileSync(file, "utf8").trim();
+    } catch (e) {
+      return "";
+    }
+  },
+
   databaseSettings: function () {
     if (this.config.source && this.config.source !== "database") {
       throw new Error(`source "${this.config.source}" inconnue (attendu : "database" ou "nextcloud")`);
     }
     const apiUrl = String(this.config.apiUrl || process.env.API_URL || "").trim().replace(/\/+$/, "");
     const deviceId = String(this.config.deviceId || process.env.PI_ID || "").trim();
-    const deviceToken = process.env.PI_TOKEN || "";
+    const deviceToken = this.readDeviceToken();
     if (!/^https?:\/\/[^/\s]+/i.test(apiUrl)) throw new Error("adresse du serveur absente (option apiUrl ou variable d'environnement API_URL)");
     if (!/^\d+$/.test(deviceId)) throw new Error("identifiant du dispositif absent (option deviceId ou variable d'environnement PI_ID)");
-    if (!deviceToken) throw new Error("jeton du dispositif absent (variable d'environnement PI_TOKEN)");
+    if (!deviceToken) throw new Error("jeton du dispositif absent (variable d'environnement PI_TOKEN ou fichier device.token du dossier config de MagicMirror)");
     return { apiUrl, deviceId, deviceToken };
   },
 

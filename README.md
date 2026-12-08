@@ -152,8 +152,10 @@ The credentials are the ones already used by `getconfigmm.sh`, read from **envir
 | Variable | Description |
 |----------|-------------|
 | `PI_ID` | Device id (or the `deviceId` option) |
-| `PI_TOKEN` | Device token (**only** from the environment: module options are served to the browser by MagicMirror) |
+| `PI_TOKEN` | Device token (**never** a module option: they are served to the browser by MagicMirror) |
 | `API_URL` | Server address, e.g. `https://example.com` (or the `apiUrl` option) |
+
+If the MagicMirror service does not see these variables (they may only exist in the environment of the script that fetches the configuration), the module also reads the token from the file `config/device.token` of MagicMirror (`getconfigmm.sh` writes it, readable by its owner only; another path with the `deviceTokenFile` option). `apiUrl` and `deviceId` can simply be written in the module config: they are not secret.
 
 ```javascript
 {
@@ -178,6 +180,7 @@ If the server certificate is not valid yet, `insecureTls: true` accepts it (like
 | `source` | `"database"` | `"database"` (back-office photos) or `"nextcloud"` |
 | `apiUrl` | `""` | Database source: server address (or `API_URL` environment variable) |
 | `deviceId` | `""` | Database source: device id (or `PI_ID` environment variable) |
+| `deviceTokenFile` | `""` | Database source: token file (default `config/device.token`; `PI_TOKEN` takes precedence) |
 | `insecureTls` | `false` | Database source: accept an invalid server certificate |
 | `nextcloudUrl` | `""` | Nextcloud server URL |
 | `username` | `""` | Nextcloud username |
